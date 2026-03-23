@@ -82,7 +82,8 @@ array_slot(const MeosArray *array, int n)
 void
 meos_array_add(MeosArray *array, void *value)
 {
-  assert(array);
+
+  assert(array); assert(value); assert(array->elem_size > 0);
   /* Enlarge the values array if necessary */
   if (array->count >= array->capacity)
   {
