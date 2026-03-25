@@ -4172,7 +4172,7 @@ mec_welzl(POINT2D *P, POINT2D *R, int n, int r)
     return D;
 
   R[r] = p;
-  return mec_welzl(P, R, n-1, r + 1);
+  return mec_welzl(P, R, n - 1, r + 1);
 }
 
 /**
@@ -4258,7 +4258,7 @@ lwgeom_mec(const LWGEOM *geom)
     pts[j] = tmp;
   }
   Circle result = mec_welzl(pts, R, array->count, 0);
-  meos_array_destroy(array);
+  meos_array_destroy(array, true);
   return result;
 }
 
