@@ -82,7 +82,8 @@ typedef enum
 typedef struct
 {
   double x1, y1, x2, y2;         /**< Coordinates of the start/end 2D points */
-  double xmin, ymin, xmax, ymax; /**< Bounding box of the edge */
+  double xmin, ymin, xmax, ymax; /**< Precomputed bounding box of the edge */
+  double dx, dy, length;         /**< Precomputed dx, dy, and length */
   EdgeType etype;                /**< Edge type */
 } Edge;
 
@@ -218,14 +219,24 @@ point_on_segment(double px, double py, double x1, double y1, double x2,
   double apy = py - y1;
   double abx = x2 - x1;
   double aby = y2 - y1;
+
+  /* Fast bounding-box rejection */
+  if ((px < fmin(x1, x2) - FP_TOLERANCE) ||
+      (px > fmax(x1, x2) + FP_TOLERANCE) ||
+      (py < fmin(y1, y2) - FP_TOLERANCE) ||
+      (py > fmax(y1, y2) + FP_TOLERANCE))
+    return false;
+
   /* Collinearity check via cross product */
   double cross = apx * aby - apy * abx;
   if (fabs(cross) > FP_TOLERANCE)
     return false;
+
   /* Projection check via dot product */
   double dot = apx * abx + apy * aby;
   if (dot < -FP_TOLERANCE)
     return false;
+
   /* Check if P lies between A and B */
   double ab2 = abx * abx + aby * aby;
   if (dot > ab2 + FP_TOLERANCE)
@@ -237,44 +248,35 @@ point_on_segment(double px, double py, double x1, double y1, double x2,
  * @brief Return true if a point is located in a polygon 
  * @details The computation is done using vectors and an even-odd rule
  */
-static int
+static inline int
 point_in_polygon(double x, double y, Edge **edges, int nedges)
 {
-  /* Boundary check */
+  int inside = 0;
   for (int i = 0; i < nedges; i++)
   {
-    double x1 = edges[i]->x1, y1 = edges[i]->y1;
-    double x2 = edges[i]->x2, y2 = edges[i]->y2;
+    const Edge *e = edges[i];
+    double dxp = x - e->x1;
+    double dyp = y - e->y1;
 
-    double dx = x2 - x1;
-    double dy = y2 - y1;
-    double dxp = x - x1;
-    double dyp = y - y1;
-
-    double crossp = dx * dyp - dy * dxp;
-    if (fabs(crossp) < FP_TOLERANCE)
+    /* Boundary check */
+    double cross = e->dx * dyp - e->dy * dxp;
+    if (fabs(cross) < FP_TOLERANCE)
     {
-      double dotp = dxp * dx + dyp * dy;
-      if (dotp >= -FP_TOLERANCE &&
-          dotp <= (dx * dx + dy * dy) + FP_TOLERANCE)
-        return 1;  /* On boundary */
+      double dot = dxp * e->dx + dyp * e->dy;
+      if (dot >= -FP_TOLERANCE &&
+          dot <= (e->length) + FP_TOLERANCE)
+        return 1;
+    }
+
+    /* Ray casting */
+    if (((e->y1 > y) != ((e->y1 + e->dy) > y)))
+    {
+      double rhs = e->dx * dyp;
+      double lhs = dxp * e->dy;
+      inside ^= ((e->dy > 0) ? (rhs > lhs) : (rhs < lhs));
     }
   }
-
-  /* Perform even‑odd crossing */
-  int crossings = 0;
-  for (int i = 0; i < nedges; i++)
-  {
-    double x1 = edges[i]->x1, y1 = edges[i]->y1;
-    double x2 = edges[i]->x2, y2 = edges[i]->y2;
-    if ((y1 <= y && y < y2) || (y2 <= y && y < y1))
-    {
-      double xinters = x1 + (y - y1) * (x2 - x1) / (y2 - y1);
-      if (xinters > x)
-        crossings ^= 1;
-    }
-  }
-  return crossings;
+  return inside;
 }
 
 /**
@@ -291,6 +293,11 @@ intervals_from_points(const POINT2D *a, const POINT2D *b, Edge **edges,
   double dx = b->x - a->x;
   double dy = b->y - a->y;
 
+  /* Improve performance by removing the division inside the loop */
+  double inv_dx = (fabs(dx) > FP_TOLERANCE) ? 1.0 / dx : 0.0;
+  double inv_dy = (fabs(dy) > FP_TOLERANCE) ? 1.0 / dy : 0.0;
+  int use_x = fabs(dx) >= fabs(dy);
+
   /* Iterate through the points */
   for (int i = 0; i < nedges; i++)
   {
@@ -301,17 +308,15 @@ intervals_from_points(const POINT2D *a, const POINT2D *b, Edge **edges,
 
     /* Solve parameter t */
     double t;
-    if (fabs(dx) >= fabs(dy))
+    if (use_x)
     {
-      if (fabs(dx) < FP_TOLERANCE)
-        continue;
-      t = (e->x1 - a->x) / dx;
+      if (inv_dx == 0.0) continue;
+      t = (e->x1 - a->x) * inv_dx;
     }
     else
     {
-      if (fabs(dy) < FP_TOLERANCE)
-        continue;
-      t = (e->y1 - a->y) / dy;
+      if (inv_dy == 0.0) continue;
+      t = (e->y1 - a->y) * inv_dy;
     }
 
     /* Check bounds */
@@ -761,6 +766,8 @@ emit_ring_edges(const POINTARRAY *pa, MeosArray *edges, EdgeType etype)
     e.x2 = b.x; e.y2 = b.y;
     e.xmin = FP_MIN(e.x1, e.x2); e.xmax = FP_MAX(e.x1, e.x2);
     e.ymin = FP_MIN(e.y1, e.y2); e.ymax = FP_MAX(e.y1, e.y2);
+    e.dx = e.x2 - e.x1; e.dy = e.y2 - e.y1;
+    e.length = e.dx * e.dx + e.dy * e.dy;
     e.etype = etype;
     meos_array_add(edges, &e);
   }
@@ -779,6 +786,7 @@ extract_point(const LWPOINT *pt, MeosArray *edges)
   Edge e;
   e.x1 = e.x2 = e.xmin = e.xmax = p.x;
   e.y1 = e.y2 = e.ymin = e.ymax = p.y;
+  e.dx = e.dy = e.length = 0;
   e.etype = EDGE_POINT;
   meos_array_add(edges, &e);
   return;
@@ -983,6 +991,7 @@ tpoint_linear_inter_geom(const Temporal *temp, const GSERIALIZED *gs,
   /* Extract the edges */
   LWGEOM *geom = lwgeom_from_gserialized(gs);
   MeosArray *edges = geom_extract_edges(geom);
+  lwgeom_free(geom);
   /* Create an array of edge pointers */
   Edge **edge_ptrs = palloc(sizeof(Edge *) * edges->count);
   /* Transform the edge array into an edge pointer array */
@@ -1092,14 +1101,14 @@ tpoint_linear_inter_geom(const Temporal *temp, const GSERIALIZED *gs,
   }
   
   /* Clean up and return */
-  meos_array_destroy(events, false);
-  meos_array_destroy(intervals, false);
-  meos_array_destroy(periods, false);
   if (edges->count > RTREE_MIN_NUMBER_ELEMS)
   {
     rtree_free(rtree); pfree(cand_edges); pfree(rtree_results);
   }
-  lwgeom_free(geom); meos_array_destroy(edges, true);
+  meos_array_destroy(events, false);
+  meos_array_destroy(intervals, false);
+  meos_array_destroy(periods, false);
+  meos_array_destroy(edges, false); pfree(edge_ptrs);
   return result;  
 }
 
