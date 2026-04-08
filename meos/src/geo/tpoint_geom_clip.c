@@ -126,7 +126,7 @@ typedef struct
  * @param[in] ax,ay Coordinates of the first point defining the first segment
  * @param[in] rx,ry Vector AB
  * @param[in] cx,cy,dx,dy Coordinates of the points defining the second segment
- * @note To avoid recomputing vector AB in EVERY call to linesegm_intersect,
+ * @note To avoid recomputing vector AB in EVERY call to the functions,
  * we pass the vector instead of the second point b computed as follows
  * @code
  * double rx = bx - ax, ry = by - ay;
@@ -163,8 +163,10 @@ linesegm_intersect(double ax, double ay, double rx, double ry,
 
     /* Order t0 < t1 */
     if (t0 > t1) { double tmp = t0; t0 = t1; t1 = tmp; }
+    /* No intersection */
     if (t1 < 0 || t0 > 1)
       return res;
+
     /* Clamp values */
     if (t0 < 0) t0 = 0;
     if (t1 > 1) t1 = 1;
@@ -294,10 +296,14 @@ intervals_from_points(const POINT2D *a, const POINT2D *b, Edge **edges,
   double dy = b->y - a->y;
 
   /* Improve performance by removing the division inside the loop */
-  double inv_dx = (fabs(dx) > FP_TOLERANCE) ? 1.0 / dx : 0.0;
-  double inv_dy = (fabs(dy) > FP_TOLERANCE) ? 1.0 / dy : 0.0;
-  int use_x = fabs(dx) >= fabs(dy);
+  bool use_x = fabs(dx) >= fabs(dy);
+  double inv = use_x ?
+    ((fabs(dx) > FP_TOLERANCE) ? 1.0 / dx : 0.0) :
+    ((fabs(dy) > FP_TOLERANCE) ? 1.0 / dy : 0.0);
 
+  if (inv == 0.0)
+    return;
+  
   /* Iterate through the points */
   for (int i = 0; i < nedges; i++)
   {
@@ -307,18 +313,7 @@ intervals_from_points(const POINT2D *a, const POINT2D *b, Edge **edges,
       continue;
 
     /* Solve parameter t */
-    double t;
-    if (use_x)
-    {
-      if (inv_dx == 0.0) continue;
-      t = (e->x1 - a->x) * inv_dx;
-    }
-    else
-    {
-      if (inv_dy == 0.0) continue;
-      t = (e->y1 - a->y) * inv_dy;
-    }
-
+    double t = use_x ? (e->x1 - a->x) * inv : (e->y1 - a->y) * inv;
     /* Check bounds */
     if (t < -FP_TOLERANCE || t > 1.0 + FP_TOLERANCE)
       continue;
@@ -413,18 +408,12 @@ intervals_from_lines(const POINT2D *a, const POINT2D *b, Edge **edges,
 
 /**
  * @brief Comparison function for sorting float8 values
- * @note Derived from PostgreSQL file rangetypes_typanalyze.c
  */
 static int
 float8_qsort_cmp(const void *a1, const void *a2)
 {
-  const float8 *f1 = (const float8 *) a1;
-  const float8 *f2 = (const float8 *) a2;
-  if (*f1 < *f2)
-    return -1;
-  if (*f1 == *f2)
-    return 0;
-  return 1;
+  double diff = *(const double *)a1 - *(const double *)a2;
+  return (diff > 0) - (diff < 0);
 }
 
 /**
@@ -988,6 +977,9 @@ tpoint_linear_inter_geom(const Temporal *temp, const GSERIALIZED *gs,
     return result;
   }
 
+  /* Initialize result to NULL to quickly clean up and return */
+  Temporal *result = NULL;
+
   /* Extract the edges */
   LWGEOM *geom = lwgeom_from_gserialized(gs);
   MeosArray *edges = geom_extract_edges(geom);
@@ -1022,6 +1014,7 @@ tpoint_linear_inter_geom(const Temporal *temp, const GSERIALIZED *gs,
     {
       meos_error(ERROR, MEOS_ERR_INTERNAL_ERROR,
         "Error when creating R-tree");
+      rtree_free(rtree); 
       return NULL;
     }
     /* Array of integer pointers for storing the results of an R-tree search */
@@ -1030,6 +1023,7 @@ tpoint_linear_inter_geom(const Temporal *temp, const GSERIALIZED *gs,
     {
       meos_error(ERROR, MEOS_ERR_INTERNAL_ERROR,
         "Error when creating R-tree");
+      rtree_free(rtree); 
       return NULL;
     }
   }
@@ -1061,17 +1055,15 @@ tpoint_linear_inter_geom(const Temporal *temp, const GSERIALIZED *gs,
     }
   }
 
-  Temporal *result = NULL;
   SpanSet *ss;
   if (periods->count == 0)
   {
     if (clip)
-      return NULL;
+      goto cleanup_return;
     ss = temporal_time(temp);
     result = (Temporal *) tsequenceset_from_base_tstzspanset(
       BoolGetDatum(false), T_TBOOL, ss, STEP);
     pfree(ss);
-    return result;
   }
   else
   {
@@ -1101,6 +1093,7 @@ tpoint_linear_inter_geom(const Temporal *temp, const GSERIALIZED *gs,
   }
   
   /* Clean up and return */
+cleanup_return:
   if (edges->count > RTREE_MIN_NUMBER_ELEMS)
   {
     rtree_free(rtree); pfree(cand_edges); pfree(rtree_results);
