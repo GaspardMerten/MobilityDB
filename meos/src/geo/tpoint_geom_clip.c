@@ -205,12 +205,10 @@ linesegm_intersect(double ax, double ay, double rx, double ry,
  * Compute the intervals in [0,1] resulting from the intersection of a
  * trajectory segment and an array of edges obtained from a (collection of)
  * polygon/line/point geometries
- * N.B. A point is a particular case of a line
  *****************************************************************************/
 
 /**
  * @brief Return true if a point is located on a segment
- * @details The computation is done using vectors
  */
 static bool
 point_on_segment(double px, double py, double x1, double y1, double x2,
@@ -248,7 +246,6 @@ point_on_segment(double px, double py, double x1, double y1, double x2,
 
 /**
  * @brief Return true if a point is located in a polygon 
- * @details The computation is done using vectors and an even-odd rule
  */
 static inline int
 point_in_polygon(double x, double y, Edge **restrict edges, int nedges)
@@ -348,21 +345,29 @@ intervals_from_lines(const POINT2D *a, const POINT2D *b, Edge **edges,
 {
   assert(a); assert(b); assert(edges); assert(nedges >= 0);
 
+  /* Reset event array */
+  intervals->count = 0;
+
+  const double ax = a->x, ay = a->y;
+  const double bx = b->x, by = b->y;
+
   /* Segment bounding box */
-  double seg_xmin = FP_MIN(a->x, b->x);
-  double seg_xmax = FP_MAX(a->x, b->x);
-  double seg_ymin = FP_MIN(a->y, b->y);
-  double seg_ymax = FP_MAX(a->y, b->y);
+  const double seg_xmin = FP_MIN(ax, bx);
+  const double seg_xmax = FP_MAX(ax, bx);
+  const double seg_ymin = FP_MIN(ay, by);
+  const double seg_ymax = FP_MAX(ay, by);
   /* Segment vector */
-  double rx = b->x - a->x;  
-  double ry = b->y - a->y;  
+  const double rx = bx - ax;  
+  const double ry = by - ay;  
+
   bool has_intersection = false;
   Span in;
 
+  /* Iterate through the lines */
   for (int i = 0; i < nedges; i++)
   {
     Edge *e = edges[i];
-    /* Iterate only for the polygon edges */
+    /* Iterate only for the line edges */
     if (e->etype != EDGE_LINE)
       continue;
 
@@ -372,7 +377,7 @@ intervals_from_lines(const POINT2D *a, const POINT2D *b, Edge **edges,
       continue;
 
     /* Compute the intersection */
-    IntersectResult r = linesegm_intersect(a->x, a->y, rx, ry,
+    IntersectResult r = linesegm_intersect(ax, ay, rx, ry,
       e->x1, e->y1, e->x2, e->y2);
     /* If there is no intersection  */
     if (r.type == INTERSECT_NONE)
@@ -393,8 +398,8 @@ intervals_from_lines(const POINT2D *a, const POINT2D *b, Edge **edges,
   if (! has_intersection)
   {
     /* Test midpoint */
-    double mx = (a->x + b->x) * 0.5;
-    double my = (a->y + b->y) * 0.5;
+    double mx = (ax + bx) * 0.5;
+    double my = (ay + by) * 0.5;
     for (int i = 0; i < nedges; i++)
     {
       Edge *e = edges[i];
