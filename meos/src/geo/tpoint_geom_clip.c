@@ -251,31 +251,36 @@ point_on_segment(double px, double py, double x1, double y1, double x2,
  * @details The computation is done using vectors and an even-odd rule
  */
 static inline int
-point_in_polygon(double x, double y, Edge **edges, int nedges)
+point_in_polygon(double x, double y, Edge **restrict edges, int nedges)
 {
   int inside = 0;
   for (int i = 0; i < nedges; i++)
   {
-    const Edge *e = edges[i];
-    double dxp = x - e->x1;
-    double dyp = y - e->y1;
+    const Edge *restrict e = edges[i];
+
+    const double dx  = e->dx;
+    const double dy  = e->dy;
+    const double x1  = e->x1;
+    const double y1  = e->y1;
+
+    const double dxp = x - x1;
+    const double dyp = y - y1;
 
     /* Boundary check */
-    double cross = e->dx * dyp - e->dy * dxp;
+    const double cross = dx * dyp - dy * dxp;
     if (fabs(cross) < FP_TOLERANCE)
     {
-      double dot = dxp * e->dx + dyp * e->dy;
-      if (dot >= -FP_TOLERANCE &&
-          dot <= (e->length) + FP_TOLERANCE)
+      const double dot = dxp * dx + dyp * dy;
+      if (dot >= -FP_TOLERANCE && dot <= (e->length) + FP_TOLERANCE)
         return 1;
     }
 
     /* Ray casting */
-    if (((e->y1 > y) != ((e->y1 + e->dy) > y)))
+    if ((y1 > y) != ((y1 + dy) > y))
     {
-      double rhs = e->dx * dyp;
-      double lhs = dxp * e->dy;
-      inside ^= ((e->dy > 0) ? (rhs > lhs) : (rhs < lhs));
+      const double rhs = dx * dyp;
+      const double lhs = dxp * dy;
+      inside ^= ((dy > 0) ? (rhs > lhs) : (rhs < lhs));
     }
   }
   return inside;
@@ -307,10 +312,11 @@ intervals_from_points(const POINT2D *a, const POINT2D *b, Edge **edges,
   /* Iterate through the points */
   for (int i = 0; i < nedges; i++)
   {
-    Edge *e = edges[i]; /* point: x1==x2, y1==y2 */
+    Edge *e = edges[i]; 
     /* Iterate only for the points */
     if (e->etype != EDGE_POINT)
       continue;
+    // assert(e->x1 == e->x2 && e->y1 == e->y2);
 
     /* Solve parameter t */
     double t = use_x ? (e->x1 - a->x) * inv : (e->y1 - a->y) * inv;
@@ -364,6 +370,7 @@ intervals_from_lines(const POINT2D *a, const POINT2D *b, Edge **edges,
     if (e->xmax < seg_xmin || e->xmin > seg_xmax ||
         e->ymax < seg_ymin || e->ymin > seg_ymax)
       continue;
+
     /* Compute the intersection */
     IntersectResult r = linesegm_intersect(a->x, a->y, rx, ry,
       e->x1, e->y1, e->x2, e->y2);
@@ -385,15 +392,21 @@ intervals_from_lines(const POINT2D *a, const POINT2D *b, Edge **edges,
   /* Full collinear segment */
   if (! has_intersection)
   {
-    /* test midpoint */
+    /* Test midpoint */
     double mx = (a->x + b->x) * 0.5;
     double my = (a->y + b->y) * 0.5;
     for (int i = 0; i < nedges; i++)
     {
       Edge *e = edges[i];
-      /* Iterate only for the polygon edges */
+      /* Iterate only for the lines edges */
       if (e->etype != EDGE_LINE)
         continue;
+
+      /* Fast bbox check first */
+      if (mx < e->xmin - FP_TOLERANCE || mx > e->xmax + FP_TOLERANCE ||
+          my < e->ymin - FP_TOLERANCE || my > e->ymax + FP_TOLERANCE)
+        continue;
+
       if (point_on_segment(mx, my, e->x1, e->y1, e->x2, e->y2))
       {
         span_set(Float8GetDatum(0.0), Float8GetDatum(1.0), true, true,
@@ -419,25 +432,27 @@ float8_qsort_cmp(const void *a1, const void *a2)
 /**
  * @brief Compute the intersection intervals of a trajectory segment with an
  * array of polygon edges using an even-odd rule
- * @note Function performing robust duplicate handling
  */
 static void
 intervals_from_polygons(const POINT2D *a, const POINT2D *b, Edge **edges,
   int nedges)
 {
   assert(a); assert(b); assert(edges); assert(nedges >= 0);
-  
+
   /* Reset event array */
   events->count = 0;
 
+  const double ax = a->x, ay = a->y;
+  const double bx = b->x, by = b->y;
+
   /* Segment bounding box */
-  double seg_xmin = FP_MIN(a->x, b->x);
-  double seg_xmax = FP_MAX(a->x, b->x);
-  double seg_ymin = FP_MIN(a->y, b->y);
-  double seg_ymax = FP_MAX(a->y, b->y);
+  const double seg_xmin = FP_MIN(ax, bx);
+  const double seg_xmax = FP_MAX(ax, bx);
+  const double seg_ymin = FP_MIN(ay, by);
+  const double seg_ymax = FP_MAX(ay, by);
   /* Segment vector */
-  double rx = b->x - a->x;
-  double ry = b->y - a->y;
+  const double rx = bx - ax;
+  const double ry = by - ay;
 
   /* Collect all intersection parameters */
   bool has_polys = false;
@@ -454,12 +469,14 @@ intervals_from_polygons(const POINT2D *a, const POINT2D *b, Edge **edges,
         e->ymax < seg_ymin || e->ymin > seg_ymax)
       continue;
 
-    IntersectResult r = linesegm_intersect(a->x, a->y, rx, ry,
+    /* Compute the intersection */
+    IntersectResult r = linesegm_intersect(ax, ay, rx, ry,
       e->x1, e->y1, e->x2, e->y2);
     if (r.type == INTERSECT_POINT)
     {
-      if (r.t0 > -FP_TOLERANCE && r.t0 < 1.0 + FP_TOLERANCE)
-        meos_array_add(events, &r.t0);
+      double t = r.t0;
+      if (t >= -FP_TOLERANCE && t <= 1.0 + FP_TOLERANCE)
+        meos_array_add(events, &t);
     }
   }
 
@@ -480,8 +497,11 @@ intervals_from_polygons(const POINT2D *a, const POINT2D *b, Edge **edges,
   double *evtarr = (double *) events->elems;
   for (int i = 0; i < (int) events->count; i++)
   {
-    if (i == 0 || fabs(evtarr[i] - evtarr[newcount - 1]) > FP_TOLERANCE)
+    if (i == 0 ||
+        fabs(evtarr[i] - evtarr[newcount - 1]) > FP_TOLERANCE)
+    {
       evtarr[newcount++] = evtarr[i];
+    }
   }
   events->count = newcount;
 
@@ -493,9 +513,10 @@ intervals_from_polygons(const POINT2D *a, const POINT2D *b, Edge **edges,
     if (tb - ta <= FP_TOLERANCE)
       continue;
 
+    /* Midpoint test */
     double tm = (ta + tb) * 0.5;
-    double x = a->x + tm * rx;
-    double y = a->y + tm * ry;
+    double x = ax + tm * rx;
+    double y = ay + tm * ry;
     if (point_in_polygon(x, y, edges, nedges))
     {
       Span in;
