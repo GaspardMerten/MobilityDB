@@ -54,7 +54,7 @@
 
 /* Minimum number of edges to use an R-tree index in order to compensate the
  * overhead of the tree construction and destruction */
-#define RTREE_MIN_NUMBER_ELEMS 100000
+#define RTREE_MIN_NUMBER_ELEMS 1
 
 /*****************************************************************************
  * Data structures
@@ -435,7 +435,7 @@ float8_qsort_cmp(const void *a1, const void *a2)
  */
 static void
 intervals_from_polygons(const POINT2D *a, const POINT2D *b, Edge **edges,
-  int nedges)
+  int nedges, Edge **all_edges, int all_nedges)
 {
   assert(a); assert(b); assert(edges); assert(nedges >= 0);
 
@@ -454,15 +454,28 @@ intervals_from_polygons(const POINT2D *a, const POINT2D *b, Edge **edges,
   const double rx = bx - ax;
   const double ry = by - ay;
 
-  /* Collect all intersection parameters */
+  /* Check whether any polygon edges exist using the full edge array */
   bool has_polys = false;
+  for (int i = 0; i < all_nedges; i++)
+  {
+    if (all_edges[i]->etype == EDGE_POLY)
+    {
+      has_polys = true;
+      break;
+    }
+  }
+
+  /* If no polygon edges have been found, we do not continue */
+  if (! has_polys)
+    return;
+
+  /* Collect all intersection parameters from the (possibly filtered) edges */
   for (int i = 0; i < nedges; i++)
   {
     Edge *e = edges[i];
     /* Iterate only for the polygon edges */
     if (e->etype != EDGE_POLY)
       continue;
-    has_polys = true;
 
     /* Bounding box filter */
     if (e->xmax < seg_xmin || e->xmin > seg_xmax ||
@@ -479,10 +492,6 @@ intervals_from_polygons(const POINT2D *a, const POINT2D *b, Edge **edges,
         meos_array_add(events, &t);
     }
   }
-
-  /* If no polygon edges have been found, we do not continue */
-  if (! has_polys)
-    return;
 
   /* Add endpoints */
   double t0 = 0.0, t1 = 1.0;
@@ -517,7 +526,7 @@ intervals_from_polygons(const POINT2D *a, const POINT2D *b, Edge **edges,
     double tm = (ta + tb) * 0.5;
     double x = ax + tm * rx;
     double y = ay + tm * ry;
-    if (point_in_polygon(x, y, edges, nedges))
+    if (point_in_polygon(x, y, all_edges, all_nedges))
     {
       Span in;
       span_set(Float8GetDatum(ta), Float8GetDatum(tb), true, true,
@@ -594,12 +603,10 @@ tpointinst_clip_edges(const TInstant *inst, Edge **edges, int nedges,
       &query);
     /* Query the R-tree */
     sel_nedges = rtree_search(rtree, RTREE_OVERLAPS, &query, &rtree_results);
-    if (sel_nedges == 0)
-      return;
 
     /* Convert the result of an R-tree look up into an edge pointer array */
     for (int j = 0; j < sel_nedges; j++)
-      cand_edges[j] = (Edge *) &edges[rtree_results[j]];
+      cand_edges[j] = edges[rtree_results[j]];
     sel_edges = cand_edges;
   }
 
@@ -609,7 +616,7 @@ tpointinst_clip_edges(const TInstant *inst, Edge **edges, int nedges,
   bool found = point_inter_points_lines(a, sel_edges, sel_nedges);
   if (! found)
   {
-    intervals_from_polygons(a, a, sel_edges, sel_nedges);
+    intervals_from_polygons(a, a, sel_edges, sel_nedges, edges, nedges);
     if (intervals->count == 0)
       return;
   }
@@ -678,12 +685,10 @@ tpointseq_clip_edges(const TSequence *seq, Edge **edges, int nedges,
         0, 0, NULL, &query);
       /* Query the R-tree */
       sel_nedges = rtree_search(rtree, RTREE_OVERLAPS, &query, &rtree_results);
-      if (sel_nedges == 0)
-        goto next_segment;
 
       /* Convert the result of an R-tree look up into an edge pointer array */
       for (int j = 0; j < sel_nedges; j++)
-        cand_edges[j] = (Edge *) &edges[rtree_results[j]];
+        cand_edges[j] = edges[rtree_results[j]];
       sel_edges = cand_edges;
     }
 
@@ -692,7 +697,7 @@ tpointseq_clip_edges(const TSequence *seq, Edge **edges, int nedges,
     /* Compute the intervals for the points, lines, and polygon edges */
     intervals_from_points(a, b, sel_edges, sel_nedges);
     intervals_from_lines(a, b, sel_edges, sel_nedges);
-    intervals_from_polygons(a, b, sel_edges, sel_nedges);
+    intervals_from_polygons(a, b, sel_edges, sel_nedges, edges, nedges);
     if (intervals->count == 0)
       goto next_segment;
 
